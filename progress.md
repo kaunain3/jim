@@ -1,13 +1,14 @@
 # Jim — Project Progress Report
 
-Jim is a local-first PhD research companion: ingest papers (PDF / arXiv), embed them locally, and answer questions grounded in the library through a user-provided local LLM.
+Jim is a local-first PhD research companion: ingest papers (PDF / arXiv), embed them locally, and answer questions grounded in the library and your own research notes through a user-provided local LLM.
 
-**Last updated:** 2026-09 (RAG pipeline confirmed working end-to-end)
+**Last updated:** 2026-12-14 (persistent memory and conversation history working in the backend)
 
 ## Working Rules
 - Do not run `git commit` / `git add` unless the user explicitly asks.
 - Preserve user-created files and unrelated worktree changes.
 - Run backend tests with `.venv/bin/pytest -q` (Windows: `uv run pytest -q`).
+- Working copy: `Documents\jim-main-14dec\jim-main`.
 
 ---
 
@@ -16,171 +17,125 @@ Jim is a local-first PhD research companion: ingest papers (PDF / arXiv), embed 
 | Area | Status |
 |---|---|
 | Backend foundations (FastAPI, SQLite, job runner, SSE) | ✅ Complete |
-| PDF ingestion (extract → chunk → embed → store) | ✅ Working (redesigned this session) |
+| PDF ingestion (extract → chunk → embed → store) | ✅ Working |
 | Semantic retrieval | ✅ Working |
-| RAG question answering via local LLM (Ollama) | ✅ Working end-to-end |
+| RAG question answering via local LLM (Ollama) | ✅ Working |
 | arXiv discovery + one-click ingest from UI | ✅ Working |
+| Research memory (saved notes, recalled in `/ask`) | ✅ Working (backend) |
+| Conversation history (follow-up questions) | ✅ Working (backend); frontend not wired |
 | Web frontend (Vite + React + TS + Tailwind) | ✅ Working; Tauri shell scaffolded |
 | Reranker | ❌ Not started |
-| Persistent memory / conversations | ❌ Not started |
 | Knowledge graph | ❌ Not started |
 | SearXNG web fallback | ❌ Not started |
 | OCR fallback | ⚠️ Code present, not operational |
-| SSE streaming chat + citation UI polish | ⚠️ Partial (non-streaming; sources panel added) |
+| SSE streaming chat + citation UI polish | ⚠️ Partial |
 | Docker / e2e tests | ❌ Not started |
 
-**Milestone this session:** the basic RAG loop works: download a paper from arXiv, ingest it, embed it, retrieve relevant chunks, and have the LLM answer from them with cited sources.
-
 ---
 
-## 2. Architecture (as built)
+## 2. Architecture
 
 ```
-React UI (Vite)  ──HTTP──▶  FastAPI backend
-                               │
-        ┌──────────────────────┼───────────────────────┐
-        ▼                      ▼                       ▼
-  Ingestion pipeline     Retrieval (cosine)      LLM client (httpx)
-  PyMuPDF → chunking     over stored vectors     OpenAI-compatible
-  → bge-small embeddings        │                 /v1/chat/completions
-        └────────▶ SQLite (data/jim.db) ◀─────────┘   → Ollama (qwen2)
+React UI (Vite) ──HTTP──▶ FastAPI backend
+                              │
+       ┌──────────────────────┼──────────────────────┐
+       ▼                      ▼                      ▼
+ Ingestion pipeline     Retrieval (cosine):     LLM client (httpx)
+ PyMuPDF → chunking     paper chunks + notes    OpenAI-compatible
+ → bge-small                  │                 → Ollama
+       └────────▶ SQLite (data/jim.db) ◀────────┘
 ```
 
-- **Storage:** SQLite via SQLAlchemy (`papers`, `chunks`, `embeddings`, `graph_nodes`, `graph_edges`, `memories`, `jobs`). Vectors stored as JSON text; cosine similarity computed in Python (v1).
-- **Background work:** asyncio worker pool (2 workers), jobs persisted in SQLite, SSE progress at `/jobs/stream/{id}`.
-- **LLM:** bring-your-own endpoint. Used: Ollama at `http://127.0.0.1:11434`, model `qwen2:latest`, configured by `JIM_LLM_BASE_URL` and `JIM_LLM_MODEL` env vars (per-shell in PowerShell).
-- **Embeddings:** `BAAI/bge-small-en-v1.5` (384-dim, 512-token window) with query prefix via `embed_query()`.
+- **Storage:** SQLite via SQLAlchemy (`papers`, `chunks`, `embeddings`, `graph_nodes`, `graph_edges`, `memories`, `research_memories`, `jobs`). Vectors stored as JSON text.
+- **Schema creation:** `Base.metadata.create_all` in `main.py`. The `.sql` migration files are not run at startup.
+- **Embeddings:** `BAAI/bge-small-en-v1.5`, with query prefix via `embed_query()`.
+- **LLM:** Ollama at `http://127.0.0.1:11434`, set by `JIM_LLM_BASE_URL` and `JIM_LLM_MODEL`.
 
 ---
 
-## 3. Phase Status
+## 3. Memory Design
 
-### Phase 0: Foundations — ✅
-- Monorepo layout, FastAPI skeleton, `/` and `/health`.
+| Data | Table | Embedded | Scope |
+|---|---|---|---|
+| Paper chunks | `chunks` + `embeddings` | Yes | Every question |
+| Research notes | `research_memories` | Yes | All conversations, when relevant |
+| Chat turns | `memories` | No | Last 3 turns of one conversation |
 
-### Phase 1: PDF ingestion — ✅ (redesigned)
-- ✅ Schema and migration (`db/migrations/001_initial.sql`), ORM models, persisted jobs.
-- ✅ Background job runner with restart recovery and SSE (state replay, keepalive, unsubscribe on disconnect).
-- ✅ **Ingestion redesigned this session** (see Section 4). The original heading-heuristic extractor (`services/extractor.py`, ~2,000 lines) proved fragile and produced unusable output for RAG. Ingestion now uses `services/simple_extract.py` (page-based PyMuPDF text with references stripped) plus `services/chunking.py`.
-- ✅ Transactional ingest with sha256 dedup, zero-chunk guard, embedding-count validation, rollback on failure.
-- ⚠️ OCR fallback: `use_ocr` flag and `_run_ocr` exist, but `unum_ocr` is not installed and no scan fixture/tests exist. Deferred by plan.
-
-### Phase 2: Search and reranking
-- ✅ Task 2.1 Embeddings: now `bge-small-en-v1.5` (was `all-MiniLM-L6-v2`). Lazy-loaded, injectable for tests.
-- ❌ Task 2.2 Reranker: not started.
-- ⚠️ Task 2.3 Search: `services/search.py::semantic_search` (cosine) powers RAG. `GET /papers/search` is still a keyword `ILIKE` stopgap; no dedicated `api/search.py` yet.
-
-### Phase 3: RAG chat backend
-- ✅ Task 3.1 LLM client (`httpx`, timeout raised 30s → 120s for local models).
-- ✅ `POST /ask`: retrieve top-k chunks → build prompt with numbered excerpts → LLM → answer + sources. Whole-library or single-paper scope. Errors mapped to readable 502/504 (unreachable LLM, bad status, timeout).
-- ⚠️ Task 3.2: not SSE-streamed; no token/citation events yet.
-
-### Phase 4: Persistent memory — ❌ (model exists, no service)
-### Phase 5: Knowledge graph — ❌ (models exist, no extractor or API)
-
-### Phase 6: Discovery
-- ✅ arXiv search (`/discover`), ingest (`/discover/ingest`), recent (`/discover/recent`).
-- ❌ SearXNG web fallback.
-
-### Phase 7–8: Frontend
-- ✅ Pages: Dashboard, Papers, Paper Detail, Search, Ask, Upload, Settings (+ `RustTest`).
-- ✅ **Added this session:** "Add to library" button on arXiv results; Ask page supports whole-library queries, surfaces real backend errors, and shows a **Sources** panel (title, page, excerpt).
-- ⚠️ Deviation from plan: web app first; a `src-tauri/` shell (Tauri 2) now exists with a working React ↔ Rust `greet` command, but the app is not yet packaged as a desktop app.
-- ❌ No streaming chat, PDF viewer with page jump, graph view, or frontend tests.
-
-### Phase 9: Testing and packaging
-- ✅ Backend unit test suite (earlier baseline: 83 passing). Not re-run in full after this session's changes; extractor tests target the original `extractor.py` and need review after the ingestion redesign.
-- ❌ e2e tests, Docker Compose.
+- Note kinds: `project`, `hypothesis`, `idea`, `preference`.
+- Up to 3 notes with similarity of at least 0.5 are added to the prompt, without `[n]` citations.
+- Follow-up retrieval combines the previous question with the current one.
+- Deleting a note archives it.
 
 ---
 
-## 4. RAG Debugging Case Study (this session)
+## 4. Changes This Session
 
-### Symptom
-`POST /ask` returned HTTP 200 with "I couldn't find anything in your library relevant to that question yet."
-
-### Diagnosis
-That message is produced only when `semantic_search()` returns no rows, so the LLM was never called (an LLM failure would have surfaced as 502). Inspecting `data/jim.db` showed **1 paper, 0 chunks, 0 embeddings**: a paper row had been committed without any chunks. The fault was in ingestion, not the LLM or the embedder.
-
-### Root causes identified
-1. **Fragile extraction:** the heading-detection extractor produced sections that were filtered down to nothing.
-2. **Oversized chunks:** one chunk per whole section, but MiniLM only reads ~256 tokens, so most text was never embedded.
-3. **No zero-chunk guard:** a paper could be saved with no searchable content.
-4. **Swallowed errors:** LLM failures became a bare 500, and the frontend did not check `res.ok`.
-5. **Weak embedding model** for retrieval.
-
-### Fixes
-| Component | Change |
+| File | Change |
 |---|---|
-| `services/simple_extract.py` (new) | Per-page `get_text("text", sort=True)`, de-hyphenation, control-char cleanup, reference-section cut-off |
-| `services/chunking.py` (new) | Overlapping word windows (`split_text`, 180 words / 40 overlap) |
-| `services/ingest.py` | Chunk → embed `title + chunk` → store clean chunk; raise if no chunks; single transaction |
-| `services/embedding.py` | `bge-small-en-v1.5`; `embed_query()` adds bge query prefix |
-| `services/qa.py` | Retrieval off the event loop; tighter prompt; `[n]` citations |
-| `api/chat.py` | Maps connection / status / timeout errors to 502/502/504 |
-| `services/llm_client.py` | 120s timeout |
-| `workers/job_runner.py` | Ingest job uses the new extraction path |
-| Frontend | Error surfacing, whole-library ask, Sources panel, arXiv "Add to library" |
+| `db/models.py` | Added `ResearchMemory` model |
+| `services/memory.py` (new) | `add`, `search`, `archive`, `history`, `save_turn` |
+| `api/memory.py` (new) | `POST`, `GET`, `DELETE /memories` |
+| `main.py` | Registered the memory router |
+| `services/qa.py` | Notes and history in the prompt; follow-up retrieval |
+| `api/chat.py` | `conversation_id`, turn saving, 502/504 error handling |
+| Request/response schema | Added `conversation_id` to `AskRequest` and `AskResponse` |
 
-### Secondary incidents resolved
-- `ImportError: cannot import name 'PDFExtractor'` at startup: `services/extractor.py` had been overwritten; fixed by restoring/replacing it so `PDFExtractor`, `Section`, `ExtractionResult` import again.
-- A generic browser 500 during ingest/ask: diagnosed via the uvicorn traceback (browser console alone does not show the cause).
-
-### Verification (confirmed working per user)
-- Server starts cleanly.
-- Paper ingested from arXiv; chunks and embeddings stored.
-- Questions return grounded answers from the local LLM with source excerpts.
-
-### Lessons learned
-- Check the data (row counts) before blaming the model: an empty-retrieval message points at ingestion.
-- Match chunk size to the embedder's token window.
-- Surface backend errors to the UI; a silent "No answer generated" hid the real failures.
-- Relative DB paths (`data/jim.db`) mean the working directory determines which database is used.
-- Changing the embedding model invalidates stored vectors; re-ingest after any model change.
+### Issues resolved
+- The Documents folder held older code; the newer RAG code was copied over from Downloads.
+- `NameError: app is not defined`: the router was included before `app` was created.
+- `ImportError: embed_query`: the older folder still had the previous embedding service.
+- `504` from `/ask`: the LLM timed out on limited hardware; a smaller model (`qwen2.5:1.5b`) was recommended.
+- `"paper_id": 0` in a test request restricted retrieval to a nonexistent paper. Omit it to search the whole library.
 
 ---
 
-## 5. Environment Setup (reproducible)
+## 5. Phase Status
+
+- **Phase 0, Foundations:** ✅
+- **Phase 1, PDF ingestion:** ✅ OCR still not operational.
+- **Phase 2, Search:** ⚠️ Embeddings and cosine search done; no reranker; `/papers/search` is keyword-only.
+- **Phase 3, RAG chat:** ⚠️ Working, not streamed.
+- **Phase 4, Persistent memory:** ⚠️ Backend working; UI and automatic note suggestions not started.
+- **Phase 5, Knowledge graph:** ❌
+- **Phase 6, Discovery:** ⚠️ arXiv done; no SearXNG fallback.
+- **Phases 7–8, Frontend:** ⚠️ Main pages done; no streaming, PDF viewer, graph view or memory UI.
+- **Phase 9, Testing and packaging:** ⚠️ Test suite not re-run since these changes; no e2e or Docker.
+
+---
+
+## 6. Environment Setup
 
 ```powershell
 # Terminal 1: LLM
-ollama pull qwen2
+ollama pull qwen2.5:1.5b
+
 # Terminal 2: backend (from backend/)
 $env:JIM_LLM_BASE_URL="http://127.0.0.1:11434"
-$env:JIM_LLM_MODEL="qwen2:latest"
+$env:JIM_LLM_MODEL="qwen2.5:1.5b"
 uv run uvicorn main:app --reload --port 8000
+
 # Terminal 3: frontend (from frontend/)
 npx vite --open
 ```
 
-Diagnostic for ingestion health (from `backend/`):
-```powershell
-uv run python -c "import sqlite3; c=sqlite3.connect('data/jim.db'); print(c.execute('select count(*) from chunks').fetchone(), c.execute('select count(*) from embeddings').fetchone())"
-```
-Chunk and embedding counts should be equal and non-zero.
-
 ---
 
-## 6. Known Limitations
-- Vector search is brute-force cosine in Python (fine for hundreds of papers; plan is sqlite-vec).
-- No reranker, so top-k is by embedding similarity only.
-- `/ask` is non-streaming and stateless (no conversation memory).
-- Answer quality depends on the local model (qwen2 is small); prompt tuning may be needed.
+## 7. Known Limitations
+- Chat turns are not searchable across conversations.
+- The frontend does not yet send `conversation_id`, so UI follow-ups have no history.
+- `create_all` does not alter existing tables; column changes need a migration.
+- Vector search is brute-force cosine in Python.
+- Small local models may give weak answers or citations.
 - Scanned PDFs yield no text without OCR.
-- Page-based chunks lose section headings (trade-off for robustness).
-- Citation markers in text are not yet clickable; sources are listed below the answer.
-- Settings theme not persisted; `GET /papers/search` is keyword-only.
 
 ---
 
-## 7. Next Steps (prioritized)
-1. Re-run the full test suite; update or replace extractor tests for the new ingestion path; add `test_chunking.py` and tests for `/papers/stats`, `/papers/search`, `DELETE /papers/{id}`, `/discover/recent`.
-2. Add a reranker (bge-reranker-base) over the top-20 → top-5 (Task 2.2).
-3. Persistent memory and conversation IDs (Phase 4).
-4. SSE streaming for `/ask` with clickable citations that open the PDF at the cited page.
-5. Dedicated `api/search.py` using `semantic_search`; migrate to sqlite-vec when the library grows.
-6. Settings page for LLM endpoint/model and OCR toggle (currently env vars only).
-7. Knowledge graph extraction and view (Phase 5, Graph UI).
-8. SearXNG fallback, OCR enablement, Docker Compose, e2e tests.
-9. Decide web vs. packaged Tauri desktop app and complete packaging.
-10. Document local LLM setup in the README.
+## 8. Next Steps
+1. Send and keep `conversation_id` in the Ask page.
+2. Add a "Remember this" button and a memory list in the UI.
+3. Run `uv run pytest -q`; add tests for memory and conversation history.
+4. Confirm papers are present in the Documents copy, then remove the Downloads and backup folders.
+5. Commit, after checking that `.venv`, `node_modules` and `data` are ignored.
+6. Add a reranker.
+7. Stream `/ask` over SSE with clickable citations.
+8. Later: suggested memories, knowledge graph, SearXNG, OCR, Docker.
