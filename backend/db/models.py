@@ -194,3 +194,17 @@ class MemoriesModel(Base):
             "paper_id": self.paper_id,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
+
+import sqlalchemy as sa
+
+class ResearchMemory(Base):
+    __tablename__ = "research_memories"
+
+    id = sa.Column(sa.Integer, primary_key=True)
+    kind = sa.Column(sa.String, nullable=False)
+    content = sa.Column(sa.Text, nullable=False)
+    vector = sa.Column(sa.Text, nullable=False)
+    model = sa.Column(sa.String, nullable=False)
+    source_memory_id = sa.Column(sa.Integer, sa.ForeignKey("memories.id", ondelete="SET NULL"))
+    status = sa.Column(sa.String, nullable=False, server_default="active")
+    created_at = sa.Column(sa.DateTime, server_default=sa.func.now())
