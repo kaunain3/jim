@@ -1,3 +1,5 @@
+from api.memory import router as memory_router 
+
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -19,6 +21,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="JIM-Your personal PHD assistent", lifespan=lifespan)
+app.include_router(memory_router)  
 
 app.include_router(papers.router)
 app.include_router(chat.router)
