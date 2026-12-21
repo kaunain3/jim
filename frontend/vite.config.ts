@@ -34,6 +34,8 @@ export default defineConfig({
       '/discover': apiProxy('http://localhost:8000'),
       '/jobs': apiProxy('http://localhost:8000'),
       '/health': apiProxy('http://localhost:8000'),
+      '/conversations': apiProxy('http://127.0.0.1:8000'),
+      '/memories': apiProxy('http://127.0.0.1:8000'),
     },
   },
   build: {
