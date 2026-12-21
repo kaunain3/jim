@@ -2,7 +2,7 @@
 
 Jim is a local-first PhD research companion: ingest papers (PDF / arXiv), embed them locally, and answer questions grounded in the library and your own research notes through a user-provided local LLM.
 
-**Last updated:** 2026-12-14 (persistent memory and conversation history working in the backend)
+**Last updated:** 2026-12-22 (Claude-style chat UI, conversation history, Notes page and general-knowledge fallback added)
 
 ## Working Rules
 - Do not run `git commit` / `git add` unless the user explicitly asks.
@@ -22,7 +22,12 @@ Jim is a local-first PhD research companion: ingest papers (PDF / arXiv), embed 
 | RAG question answering via local LLM (Ollama) | ✅ Working |
 | arXiv discovery + one-click ingest from UI | ✅ Working |
 | Research memory (saved notes, recalled in `/ask`) | ✅ Working (backend) |
-| Conversation history (follow-up questions) | ✅ Working (backend); frontend not wired |
+| Conversation history (follow-up questions) | ✅ Working (backend and sidebar) |
+| Claude-style chat UI (permanent sidebar, chat history) | ✅ Working |
+| Notes page and "Remember this" | ⚠️ Built, not yet tested |
+| General-knowledge fallback when the library has no match | ⚠️ Built, `MIN_SCORE` needs tuning |
+| Write page (plain text to LaTeX) | ❌ Not started |
+| Automatic suggested notes | ❌ Not started |
 | Web frontend (Vite + React + TS + Tailwind) | ✅ Working; Tauri shell scaffolded |
 | Reranker | ❌ Not started |
 | Knowledge graph | ❌ Not started |
@@ -65,6 +70,12 @@ React UI (Vite) ──HTTP──▶ FastAPI backend
 - Up to 3 notes with similarity of at least 0.5 are added to the prompt, without `[n]` citations.
 - Follow-up retrieval combines the previous question with the current one.
 - Deleting a note archives it.
+- Notes can be added on the Notes page or from a chat answer with "Remember this".
+
+### Answer modes
+- **Library mode:** chunks scoring at least `MIN_SCORE` (0.55, untuned) are used, with `[n]` citations.
+- **General mode:** with no good match, Jim answers from the model's own knowledge, prefixed with a label saying so, and never invents citations.
+- If a single paper is selected, there is no fallback.
 
 ---
 
@@ -79,6 +90,13 @@ React UI (Vite) ──HTTP──▶ FastAPI backend
 | `services/qa.py` | Notes and history in the prompt; follow-up retrieval |
 | `api/chat.py` | `conversation_id`, turn saving, 502/504 error handling |
 | Request/response schema | Added `conversation_id` to `AskRequest` and `AskResponse` |
+| `api/conversations.py` (new) | `GET /conversations`, `GET /conversations/{id}`, `DELETE /conversations/{id}`; a chat's title is its first question |
+| `services/qa.py` | Added the `MIN_SCORE` filter and the general-knowledge fallback |
+| `frontend/App.tsx` | Permanent sidebar, chat as home, single `/c/:conversationId?` route, `/notes` route |
+| `frontend/components/Sidebar.tsx` | New chat, chat history, delete |
+| `frontend/pages/QA.tsx` | Rebuilt as a chat; keeps `conversation_id`; "Remember this" |
+| `frontend/pages/Notes.tsx` (new) | Add, list and delete notes |
+| `frontend/vite.config.ts` | Proxy entries for `/conversations` and `/memories` |
 
 ### Issues resolved
 - The Documents folder held older code; the newer RAG code was copied over from Downloads.
@@ -86,6 +104,9 @@ React UI (Vite) ──HTTP──▶ FastAPI backend
 - `ImportError: embed_query`: the older folder still had the previous embedding service.
 - `504` from `/ask`: the LLM timed out on limited hardware; a smaller model (`qwen2.5:1.5b`) was recommended.
 - `"paper_id": 0` in a test request restricted retrieval to a nonexistent paper. Omit it to search the whole library.
+- `502` from `/ask`: the model in `JIM_LLM_MODEL` wasn't pulled or the env vars were missing.
+- Chat reset after each answer: the `/` and `/c/:id` routes were separate, so the page remounted. Fixed with one optional-param route.
+- New backend paths (`/conversations`, `/memories`) must be added to the Vite proxy.
 
 ---
 
@@ -95,10 +116,10 @@ React UI (Vite) ──HTTP──▶ FastAPI backend
 - **Phase 1, PDF ingestion:** ✅ OCR still not operational.
 - **Phase 2, Search:** ⚠️ Embeddings and cosine search done; no reranker; `/papers/search` is keyword-only.
 - **Phase 3, RAG chat:** ⚠️ Working, not streamed.
-- **Phase 4, Persistent memory:** ⚠️ Backend working; UI and automatic note suggestions not started.
+- **Phase 4, Persistent memory:** ⚠️ Backend, Notes page and "Remember this" built; automatic suggestions not started.
 - **Phase 5, Knowledge graph:** ❌
 - **Phase 6, Discovery:** ⚠️ arXiv done; no SearXNG fallback.
-- **Phases 7–8, Frontend:** ⚠️ Main pages done; no streaming, PDF viewer, graph view or memory UI.
+- **Phases 7–8, Frontend:** ⚠️ Chat shell, sidebar history and Notes done; no Write page, streaming, PDF viewer or graph view.
 - **Phase 9, Testing and packaging:** ⚠️ Test suite not re-run since these changes; no e2e or Docker.
 
 ---
@@ -122,7 +143,9 @@ npx vite --open
 
 ## 7. Known Limitations
 - Chat turns are not searchable across conversations.
-- The frontend does not yet send `conversation_id`, so UI follow-ups have no history.
+- Reloaded chats don't show their sources, since sources aren't stored per turn (`retrieved_chunk_ids` is unused).
+- `MIN_SCORE` is a guess; bge-small scores are not well calibrated.
+- The general-knowledge label also appears on small talk like "hi".
 - `create_all` does not alter existing tables; column changes need a migration.
 - Vector search is brute-force cosine in Python.
 - Small local models may give weak answers or citations.
@@ -131,11 +154,11 @@ npx vite --open
 ---
 
 ## 8. Next Steps
-1. Send and keep `conversation_id` in the Ask page.
-2. Add a "Remember this" button and a memory list in the UI.
-3. Run `uv run pytest -q`; add tests for memory and conversation history.
-4. Confirm papers are present in the Documents copy, then remove the Downloads and backup folders.
-5. Commit, after checking that `.venv`, `node_modules` and `data` are ignored.
-6. Add a reranker.
-7. Stream `/ask` over SSE with clickable citations.
-8. Later: suggested memories, knowledge graph, SearXNG, OCR, Docker.
+1. Test Notes, "Remember this" and the fallback; tune `MIN_SCORE`.
+2. Automatic suggested notes: a background job proposes notes with a `suggested` status, and the user approves or dismisses them.
+3. Write page: plain text left, LaTeX right, rule-based converter, optional LLM clean-up, `documents` table for drafts, download `.tex`.
+4. Store sources per turn so reloaded chats show them.
+5. Citations from the library (`[cite: ...]` to `\cite{}` and `.bib`), and later PDF compile.
+6. Run `uv run pytest -q`; add tests for memory, conversations and the fallback.
+7. Add a reranker; stream `/ask` over SSE with clickable citations.
+8. Later: knowledge graph, SearXNG, OCR, Docker.
