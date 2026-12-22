@@ -1,5 +1,5 @@
 export interface Paper {
-  id: string;
+  id: string | null;
   title: string;
   authors: string[];
   abstract: string;

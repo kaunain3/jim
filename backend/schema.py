@@ -25,6 +25,7 @@ class PaperOut(BaseModel):
 class AskRequest(BaseModel):
     question: str
     paper_id: int | None = None
+    conversation_id: str | None = None
     top_k: int = 5
 
 
@@ -40,6 +41,7 @@ class SourceOut(BaseModel):
 class AskResponse(BaseModel):
     answer: str
     sources: list[SourceOut]
+    conversation_id: str | None = None
 
 
 class DiscoveredPaperOut(BaseModel):

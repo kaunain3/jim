@@ -305,19 +305,14 @@ class JobRunner:
 
         job.notify(10.0, event="progress", extra={"stage": "extracting"})
 
-        extractor = PDFExtractor()
-        result = await extractor.extract(pdf_path, use_ocr=use_ocr)
-        job.notify(40.0, event="progress", extra={"stage": "extracted", "sections": len(result.sections)})
-
         db = SessionLocal()
         try:
             paper = await ingest_paper(
                 db,
                 pdf_path,
-                extractor,
+                PDFExtractor(),
                 title=title,
                 use_ocr=use_ocr,
-                extraction_result=result,  # avoid re-extracting the same PDF
             )
             job.notify(95.0, event="progress", extra={"stage": "complete"})
             return {"paper_id": paper.id, "title": paper.title}

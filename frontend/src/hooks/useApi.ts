@@ -120,8 +120,11 @@ export const useQA = () => {
           question: request.question,
           paper_id: request.paper_id ? Number(request.paper_id) : null,
         }),
+      }).then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+        return data;
       })
-        .then((res) => res.json())
     );
   };
 
