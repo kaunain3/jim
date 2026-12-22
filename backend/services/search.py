@@ -31,7 +31,7 @@ def semantic_search(
     embedder: EmbeddingService = embedding_service,
 ) -> list[SearchResult]:
     """Embed `query` and return the top_k most similar chunks."""
-    query_vector = embedder.embed_one(query)
+    query_vector = embedder.embed_query(query)
 
     rows_query = db.query(EmbeddingsModel, ChunksModel).join(
         ChunksModel, EmbeddingsModel.chunk_id == ChunksModel.id

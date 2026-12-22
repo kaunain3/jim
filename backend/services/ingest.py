@@ -1,10 +1,6 @@
-"""Ties the PDF extractor, embedding service, and DB together.
 
-This is the glue that was missing: `PDFExtractor` produces sections, but
-nothing yet turned those into `PapersModel` / `ChunksModel` / `EmbeddingsModel`
-rows. `ingest_paper` does that in one transaction, so a paper never ends up
-half-ingested (rows added, embeddings missing, or vice versa).
-"""
+"""Connect PDF extraction, chunking, embeddings, and database persistence."""
+
 from __future__ import annotations
 
 import asyncio
@@ -14,8 +10,10 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from db.models import ChunksModel, EmbeddingsModel, PapersModel
+from services.chunking import split_text
 from services.embedding import EmbeddingService, embedding_service
 from services.extractor import ExtractionResult, PDFExtractor
+from services.simple_extract import strip_references
 
 
 def _sha256(path: Path) -> str:
@@ -39,33 +37,41 @@ async def ingest_paper(
     use_ocr: bool = False,
     extraction_result: ExtractionResult | None = None,
 ) -> PapersModel:
-    """Extract, persist, and embed a PDF.
+    """Extract, chunk, embed, and persist a PDF in one transaction.
 
-    Pass ``extraction_result`` to reuse an already-extracted PDF (the job
-    runner extracts once and hands the result here, avoiding double work).
-
-    Raises ValueError if a paper with the same sha256 has already been
-    ingested (dedup, matching the `sha256` UNIQUE constraint in the schema).
+    An existing extraction_result can be supplied to avoid re-extracting
+    a PDF. Duplicate PDFs are rejected using their SHA-256 hash.
     """
     source_path = Path(pdf_path)
+
     if not source_path.is_file():
         raise FileNotFoundError(f"PDF not found: {source_path}")
 
     sha256 = _sha256(source_path)
+
     existing = db.query(PapersModel).filter_by(sha256=sha256).first()
     if existing is not None:
-        raise ValueError(f"Paper already ingested (id={existing.id}, sha256={sha256})")
+        raise ValueError(
+            f"Paper already ingested (id={existing.id}, sha256={sha256})"
+        )
 
-    result: ExtractionResult
+    # Reuse a supplied extraction result, otherwise extract text from the PDF
+    # and strip its references section.
     if extraction_result is not None:
-        result = extraction_result
+        units = [
+            (section.heading, section.page, section.text)
+            for section in extraction_result.sections
+            if section.text.strip()
+        ]
     else:
-        result = await extractor.extract(source_path, use_ocr=use_ocr)
+        pages = await asyncio.to_thread(strip_references, source_path)
+        units = [
+            (None, page_number, text)
+            for page_number, text in pages
+            if text.strip()
+        ]
 
-    extractable_sections = [
-        section for section in result.sections if section.text.strip()
-    ]
-    if not extractable_sections:
+    if not units:
         message = "No extractable text found in PDF"
         if not use_ocr:
             message += "; enable OCR for scanned documents"
@@ -82,33 +88,49 @@ async def ingest_paper(
             abstract=abstract,
         )
         db.add(paper)
-        db.flush()  # assigns paper.id without committing
+        db.flush() 
 
         chunk_rows: list[ChunksModel] = []
-        for section in extractable_sections:
-            chunk = ChunksModel(
-                paper_id=paper.id,
-                title=section.heading,
-                page=section.page,
-                content=section.text,
-                order=section.order,
-                image_refs=",".join(section.image_refs) if section.image_refs else None,
-                table_refs=",".join(section.table_refs) if section.table_refs else None,
-            )
-            db.add(chunk)
-            chunk_rows.append(chunk)
-        db.flush()  # assigns chunk ids
+        embed_texts: list[str] = []
 
-        vectors = await asyncio.to_thread(
-            embedder.embed, [chunk.content for chunk in chunk_rows]
-        )
+        for heading, page_no, text in units:
+            for piece in split_text(
+                text,
+                max_words=180,
+                overlap=40,
+            ):
+                if not piece.strip():
+                    continue
+
+                chunk = ChunksModel(
+                    paper_id=paper.id,
+                    title=heading,
+                    page=page_no,
+                    content=piece,
+                    order=len(chunk_rows),
+                )
+                db.add(chunk)
+                chunk_rows.append(chunk)
+
+                # Add the paper title for embedding context, while keeping
+                # the stored chunk content unchanged.
+                embedding_text = f"{title or source_path.stem}\n{piece}".strip()
+                embed_texts.append(embedding_text)
+
+        if not chunk_rows:
+            raise ValueError("No chunks produced from PDF")
+
+        db.flush()  # Assigns chunk IDs before creating embedding rows.
+
+        vectors = await asyncio.to_thread(embedder.embed, embed_texts)
+
         if len(vectors) != len(chunk_rows):
             raise ValueError(
-                "Embedding count mismatch: "
-                f"expected {len(chunk_rows)}, got {len(vectors)}"
+                f"Embedding count mismatch: expected {len(chunk_rows)}, "
+                f"received {len(vectors)}"
             )
 
-        for chunk, vector in zip(chunk_rows, vectors, strict=True):
+        for chunk, vector in zip(chunk_rows, vectors):
             db.add(
                 EmbeddingsModel(
                     chunk_id=chunk.id,
@@ -120,6 +142,7 @@ async def ingest_paper(
         db.commit()
         db.refresh(paper)
         return paper
+
     except Exception:
         db.rollback()
         raise

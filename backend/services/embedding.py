@@ -9,17 +9,18 @@ from __future__ import annotations
 import json
 from typing import Any, Sequence
 
-# Small, fast, CPU-friendly, 384-dim. Good default for a local-first app —
-# swap to a bigger model later (e.g. bge-small-en-v1.5) if quality matters
-# more than ingest speed.
-DEFAULT_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+DEFAULT_MODEL_NAME = "BAAI/bge-small-en-v1.5"
+QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
 
 
 class EmbeddingService:
     def __init__(self, model_name: str = DEFAULT_MODEL_NAME, model: Any = None):
         self.model_name = model_name
-        # `model` is injected in tests to avoid downloading real weights.
         self._model = model
+
+    def embed_query(self, text: str) -> list[float]:
+        prefix = QUERY_PREFIX if "bge" in self.model_name else ""
+        return self.embed([prefix + text])[0]
 
     def _load_model(self) -> Any:
         if self._model is None:

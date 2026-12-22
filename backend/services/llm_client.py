@@ -12,7 +12,7 @@ class LLMClient:
     def __init__(
         self,
         base_url: str,
-        timeout: float = 30.0,
+        timeout: float = 120.0,
         client: httpx.AsyncClient | None = None,
     ):
         self.base_url = base_url.rstrip("/")

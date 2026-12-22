@@ -81,10 +81,11 @@ def test_same_filename_uploads_do_not_overwrite(monkeypatch, tmp_path: Path):
 
 
 def test_initial_migration_creates_all_models(tmp_path: Path):
-    migration = Path(__file__).parents[1] / "db/migrations/001_initial.sql"
+    migrations = sorted((Path(__file__).parents[1] / "db/migrations").glob("*.sql"))
     connection = sqlite3.connect(tmp_path / "migration.db")
     try:
-        connection.executescript(migration.read_text())
+        for migration in migrations:
+            connection.executescript(migration.read_text())
         tables = {
             row[0]
             for row in connection.execute(

@@ -3,6 +3,8 @@ and the configured model name all get wired to the LLM client correctly."""
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
 
 from db.engine import Base
 from db.models import ChunksModel, EmbeddingsModel, PapersModel
@@ -32,7 +34,11 @@ class _RecordingLLM:
 
 @pytest.fixture
 def db_session():
-    engine = create_engine("sqlite:///:memory:")
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
     Base.metadata.create_all(bind=engine)
     Session = sessionmaker(bind=engine)
     session = Session()
@@ -82,11 +88,24 @@ async def test_ask_returns_answer_with_sources(db_session):
 
 
 @pytest.mark.asyncio
-async def test_ask_with_empty_library_skips_llm_call(db_session):
+async def test_ask_with_empty_library_falls_back_to_general_knowledge(db_session):
     embedder = _FakeEmbedder()
-    llm = _RecordingLLM()
+    llm = _RecordingLLM(response_text="general answer")
 
     answer = await ask(db_session, "anything?", llm, embedder=embedder)
 
+    assert len(llm.calls) == 1
+    assert answer.sources == []
+    assert answer.text.startswith("(Not from your library")
+    assert "general knowledge" in llm.calls[0]["messages"][0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_ask_scoped_to_paper_with_no_match_skips_llm(db_session):
+    embedder = _FakeEmbedder()
+    llm = _RecordingLLM()
+
+    answer = await ask(db_session, "anything?", llm, embedder=embedder, paper_id=999)
+
     assert llm.calls == []
-    assert "couldn't find" in answer.text
+    assert answer.sources == []
